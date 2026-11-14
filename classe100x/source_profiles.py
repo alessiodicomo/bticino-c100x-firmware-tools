@@ -62,6 +62,26 @@ SOURCE_PROFILES = MappingProxyType({
 TARGET_VERSION = (1, 5, 8)
 
 
+# Older Door Entry firmware accepted as the running source of a USB update, only on an
+# explicit owner request (--source-version). The vendor updater (MyHOME BTESUXP) checks
+# hardware family and object model, not the running firmware, and sends a stock 1.5.x
+# MAIN the same recovery-first sequence. A stock USB source has no SSH, so its update
+# executables cannot be hashed like a wireless source profile: the explicit option
+# replaces that evidence. Recovery and the final MAIN must still report TARGET_VERSION.
+USB_SOURCE_VERSIONS = frozenset((1, 5, minor) for minor in range(8))
+
+
+def parse_usb_source_version(text: str) -> tuple[int, int, int]:
+    """Parse the --source-version value; only older 1.5.x Door Entry versions are accepted."""
+    parts = text.strip().split(".")
+    if len(parts) == 3 and all(part.isdigit() for part in parts):
+        version = (int(parts[0]), int(parts[1]), int(parts[2]))
+        if version in USB_SOURCE_VERSIONS:
+            return version
+    accepted = ", ".join(".".join(map(str, item)) for item in sorted(USB_SOURCE_VERSIONS))
+    raise ValueError(f"Unsupported USB source firmware {text!r}; accepted: {accepted}")
+
+
 def target_profile() -> SourceProfile:
     return SOURCE_PROFILES[TARGET_VERSION]
 

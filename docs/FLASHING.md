@@ -193,6 +193,30 @@ an unambiguous target.
   retry/resume, transport fallback or cleanup reboot occurs. For manual
   continuation, see [below](#resuming-an-interrupted-wireless-update).
 
+## Updating an older stock 1.5.x over USB (fork addition)
+
+A stock intercom that was never updated (for example **1.5.4**) has no SSH, so it
+cannot be matched against a source profile below, and the USB preflight rejects any
+firmware other than 1.5.8. MyHOME's updater does not check the running firmware: it
+compares hardware family and object model and sends the same recovery-first sequence.
+`--source-version` makes the same decision explicitly, for USB only:
+
+```sh
+sudo c100x identify                                   # read-only, any firmware
+sudo c100x plan  C100X_010508.fwz --source-version 1.5.4
+sudo c100x flash C100X_010508.fwz --source-version 1.5.4
+```
+
+- Accepted values are 1.5.0–1.5.7. The older version is accepted only while the
+  original MAIN is still running (initial check and the reboot after recovery is
+  written). The new recovery and the final MAIN must report 1.5.8; hardware family,
+  device type, object model and update state stay strict in every phase.
+- **No hardware acceptance is recorded for any of these sources.** Prefer flashing
+  the unmodified stock image first, check household functions, then install a custom
+  build from stock 1.5.8 with the ordinary (validated) workflow.
+- `identify` opens managed USB networking and prints identity, update state and
+  worker status without a firmware argument and without any write.
+
 ## Updating from an earlier firmware version
 
 A wireless update starts only when the running system matches a **source profile**: the four update executables in `/home/bticino/bin` (`bt_device`, `bt_daemon`, `fw_manager` and `dedrifupdater`) must have exactly the SHA-256 values recorded for a supported firmware version. When no profile matches, the preflight stops before any write and names the closest profile and the executables that differ.

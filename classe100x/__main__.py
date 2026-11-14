@@ -11,12 +11,20 @@ from .firmware import PROFILE, FirmwareError, prepare_firmware, regular_file
 from .protocol import ProtocolError, ReadOnlyClient
 from .transport import run_usb
 from .resources import tetherkit, version
+from .source_profiles import parse_usb_source_version
 from .usb_session import usb_session
 from .usb_storage import unmount_usb_storage
 from .updater import (NetworkDevice, UpdateError, check_identity, check_resume, flash, flash_recovery,
                       resume_recovery)
 from .vendor import C100X_PROFILE
 from .diagnostics import clear_secrets, failure, format_failure, text
+
+
+def source_version_option(text):
+    try:
+        return parse_usb_source_version(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def recovery_verification(args, firmware, check_transport):
@@ -184,6 +192,8 @@ def main() -> int:
     probe.add_argument("--timeout", type=float, default=5.0)
     usb = commands.add_parser("usb", help="Maintain native USB networking across device reboots (root)")
     usb.add_argument("--tetherkit", type=Path, default=tetherkit())
+    identify = commands.add_parser("identify", help="Read-only device identity over managed USB (root); accepts any firmware version")
+    identify.add_argument("--tetherkit", type=Path, default=tetherkit(), help="Override the USB helper executable")
     fetch = commands.add_parser("fetch-fw", help="Download/cache the hash-pinned original stock image")
     fetch.add_argument("--stock", choices=[PROFILE], default=PROFILE)
     fetch.add_argument("--cache", type=Path, default=Path(".local/firmware-cache"))
@@ -230,6 +240,8 @@ def main() -> int:
             destination_auth.add_argument("--destination-ssh-password", action="store_true", help="Prompt for a different destination password")
             command.add_argument("--accept-regenerated-host-key", action="store_true",
                                  help="Accept the SSH host key that a source firmware regenerates at every boot, which cannot be verified (SSH transport; the update stops without it)")
+            command.add_argument("--source-version", type=source_version_option,
+                                 help="USB only: accept this older Door Entry 1.5.x firmware (e.g. 1.5.4) on the running MAIN; recovery and the final MAIN must still report 1.5.8")
     # plan-recovery and recover also run over SSH, with a single login for the running recovery.
     for name in ("plan-recovery", "recover"):
         command = commands.choices[name]
@@ -240,7 +252,8 @@ def main() -> int:
         auth.add_argument("--ssh-password", action="store_true", help="Prompt once for the SSH password of the running recovery; keep it only in memory")
         auth.add_argument("--ssh-key", type=Path, help="SSH identity file (encrypted keys must already be unlocked in your agent)")
         command.set_defaults(destination_ssh_user=None, destination_ssh_key=None,
-                             destination_ssh_password=False, accept_regenerated_host_key=False)
+                             destination_ssh_password=False, accept_regenerated_host_key=False,
+                             source_version=None)
     # Resuming an interrupted update is possible over SSH only.
     for name, help_text in (
         ("plan-resume-recovery", "Read-only check of an update interrupted after recovery was written (SSH)"),
@@ -275,6 +288,8 @@ def main() -> int:
             if args.transport == "ssh":
                 if args.external_usb:
                     raise ValueError("--external-usb cannot be combined with --transport ssh")
+                if args.source_version:
+                    raise ValueError("--source-version applies to USB; SSH updates identify the source by its executables")
             elif (args.host or args.destination_ssh_user or args.destination_ssh_key or args.destination_ssh_password
                   or args.accept_regenerated_host_key):
                 raise ValueError("Wireless host/destination options require --transport ssh")
@@ -367,6 +382,14 @@ def main() -> int:
             print("Device information read successfully.", file=sys.stderr)
         elif args.command == "usb":
             run_usb(args.tetherkit)
+        elif args.command == "identify":
+            with usb_session(args.tetherkit) as check_transport:
+                check_transport()
+                with ReadOnlyClient("192.168.129.1") as client:
+                    info = client.inspect()
+                    info["worker_idle"] = client.idle()
+            print(json.dumps({**info, "device_writes": False}, indent=2))
+            print("Device information read over USB. No firmware was written.", file=sys.stderr)
         else:
             print("Validating the complete firmware archive…", file=sys.stderr)
             with prepare_firmware(args.firmware) as firmware:
@@ -378,13 +401,18 @@ def main() -> int:
                 else:
                     from_recovery = args.command in ("plan-recovery", "recover")
                     external_usb = not from_recovery and args.external_usb
+                    usb_sources = frozenset({args.source_version}) if args.source_version else None
+                    if usb_sources:
+                        print("Accepting source firmware {}.{}.{} on explicit request: this source has no recorded "
+                              "hardware acceptance; recovery and the final MAIN must report 1.5.8.".format(
+                                  *args.source_version), file=sys.stderr)
                     session = nullcontext(lambda: None) if external_usb else usb_session(args.tetherkit)
                     with session as check_transport, recovery_verification(args, firmware, check_transport) as verification:
                         check_transport()
                         if args.command in ("plan", "plan-recovery"):
                             with ReadOnlyClient("192.168.129.1") as client:
                                 info = client.inspect()
-                                check_identity(info, 1 if from_recovery else 4)
+                                check_identity(info, 1 if from_recovery else 4, source_versions=usb_sources)
                                 if from_recovery and not client.idle():
                                     raise UpdateError("Recovery update worker is busy; no transfer was started")
                             if verification is not None:
@@ -399,6 +427,8 @@ def main() -> int:
                             if from_recovery:
                                 result["sequence"] = ["main filesystem", "main kernel", "reboot to normal"]
                                 result["worker_idle"] = True
+                            if usb_sources:
+                                result["source_firmware"] = "{}.{}.{}".format(*args.source_version)
                             if verification is not None:
                                 result["sequence"].insert(3, "SSH recovery integrity verification")
                                 result["verification_report"] = str(verification.directory / "report.json")
@@ -410,7 +440,8 @@ def main() -> int:
                             if from_recovery:
                                 flash_recovery(firmware, device, C100X_PROFILE, report=report)
                             else:
-                                flash(firmware, device, C100X_PROFILE, report=report, verification=verification)
+                                flash(firmware, device, C100X_PROFILE, report=report, verification=verification,
+                                      source_versions=usb_sources)
             if args.command == "inspect-fw":
                 print("Firmware validation passed.", file=sys.stderr)
             elif args.command in ("plan", "plan-recovery", "plan-resume-recovery"):
