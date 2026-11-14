@@ -29,9 +29,21 @@ def native_usb_interface():
             raise tool_error(USBError("Could not inspect native USB networking"), "ioreg", result.returncode, result.stderr)
         if not result.stdout.strip():
             return None
-        devices = [node for node in plistlib.loads(result.stdout)
-                   if node.get("idVendor") == 0x1da4 and node.get("idProduct") == 0x0056]
-    except (subprocess.TimeoutExpired, ValueError, TypeError, plistlib.InvalidFileException) as exc:
+        devices = []
+
+        # `ioreg -r -c IOUSBHostDevice` lists only the outermost matches: a C100X
+        # behind a USB hub or dock is a child of the hub's node, so search the tree.
+        def collect(node):
+            if node.get("idVendor") == 0x1da4 and node.get("idProduct") == 0x0056:
+                devices.append(node)
+                return
+            for child in node.get("IORegistryEntryChildren", []):
+                collect(child)
+
+        for node in plistlib.loads(result.stdout):
+            collect(node)
+    except (subprocess.TimeoutExpired, ValueError, TypeError, AttributeError,
+            plistlib.InvalidFileException) as exc:
         raise USBError("Could not inspect native USB networking") from exc
     if len(devices) > 1:
         raise USBError("Connect only one C100X USB device")

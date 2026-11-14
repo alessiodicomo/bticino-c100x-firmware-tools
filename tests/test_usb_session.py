@@ -192,6 +192,22 @@ class NativeRecoveryUSBTests(unittest.TestCase):
             with self.assertRaises(USBError):
                 native_usb_interface()
 
+    def test_device_behind_a_usb_hub_is_found(self):
+        ethernet = {"IOObjectClass": "IOSkywalkLegacyEthernetInterface", "IORegistryEntryName": "en8"}
+        usb = {"idVendor": 0x1da4, "idProduct": 0x0056,
+               "IORegistryEntryChildren": [{"IORegistryEntryChildren": [ethernet]}]}
+        hub = {"idVendor": 0x2109, "idProduct": 0x2817, "IORegistryEntryChildren": [
+            {"IOObjectClass": "AppleUSB20Hub", "IORegistryEntryChildren": [usb]}]}
+        other_hub = {"idVendor": 0x2109, "idProduct": 0x0817, "IORegistryEntryChildren": [
+            {"idVendor": 123, "IORegistryEntryChildren": [dict(ethernet, IORegistryEntryName="en9")]}]}
+        with patch("classe100x.usb_session.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = plistlib.dumps([hub, other_hub])
+            self.assertEqual(native_usb_interface(), "en8")
+            run.return_value.stdout = plistlib.dumps([hub, {"IORegistryEntryChildren": [usb]}])
+            with self.assertRaisesRegex(USBError, "only one"):
+                native_usb_interface()
+
     def test_native_route_cannot_fall_back_to_lan(self):
         configured = subprocess.CompletedProcess([], 0, "inet 192.168.129.2 netmask 0xfffffffc")
         for interface in ("en7", "en0"):
